@@ -4,3 +4,5 @@ build/
 debug.keystore
 CLIENT_ID.txt
 GD_CLIENT.txt
+# Launcher PNGs are kept as Base64 (res-icons/*.b64) and restored by build.sh
+res/mipmap-*/ic_launcher.png

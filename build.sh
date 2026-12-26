@@ -15,6 +15,18 @@ SDK=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}
 BT=$SDK/build-tools/34.0.0
 AJ=$SDK/platforms/android-34/android.jar
 cd "$(dirname "$0")"
+# Launcher icons are stored in this repository as Base64 text files
+# (res-icons/ic_launcher-<density>.b64); restore the PNGs here when they
+# are missing. If the PNGs already exist, nothing happens.
+for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+  png="res/mipmap-$d/ic_launcher.png"
+  b64="res-icons/ic_launcher-$d.b64"
+  if [ ! -f "$png" ] && [ -f "$b64" ]; then
+    mkdir -p "res/mipmap-$d"
+    base64 -d "$b64" > "$png"
+    echo "Restored $png from $b64"
+  fi
+done
 rm -rf build && mkdir -p build/classes build/apk build/gen
 $BT/aapt2 compile --dir res -o build/res.zip
 $BT/aapt2 link -o build/base.apk -I "$AJ" --manifest AndroidManifest.xml --min-sdk-version 26 --target-sdk-version 34 --java build/gen build/res.zip

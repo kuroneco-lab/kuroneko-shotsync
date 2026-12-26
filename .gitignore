@@ -1,0 +1,6 @@
+*.apk
+*.idsig
+build/
+debug.keystore
+CLIENT_ID.txt
+GD_CLIENT.txt

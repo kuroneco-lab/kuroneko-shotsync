@@ -1,0 +1,278 @@
+package jp.kuroneko.shotsync;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.View;
+import android.widget.CheckBox;
+import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+public class MainActivity extends Activity {
+    private static final int REQ_PERM_IMAGES = 8;
+
+    private TextView valMonitor;
+    private TextView valSource;
+    private TextView valLastCheck;
+    private TextView valPending;
+    private TextView valLastUploaded;
+    private TextView valNetNote;
+    private LinearLayout permCard;
+    private TextView gdStatus;
+    private TextView gdFolder;
+    private TextView odStatus;
+    private TextView odFolder;
+    private CheckBox autoBox;
+    private RadioButton wifiOnlyBtn;
+    private RadioButton alwaysBtn;
+    private boolean building = false;
+
+    private final BroadcastReceiver statusReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) { refresh(); }
+    };
+
+    private SharedPreferences prefs() { return SyncService.prefs(this); }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        SyncService.createChannels(this);
+        SyncService.migrate(this);
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7);
+        }
+        buildUi();
+        refresh();
+        if (prefs().getBoolean("auto_on", false)) startSyncService();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        try {
+            IntentFilter f = new IntentFilter(SyncService.ACTION_STATUS);
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(statusReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+            else registerReceiver(statusReceiver, f);
+        } catch (Exception ignored) {}
+        refresh();
+    }
+
+    @Override
+    protected void onPause() {
+        try { unregisterReceiver(statusReceiver); } catch (Exception ignored) {}
+        super.onPause();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_PERM_IMAGES) {
+            boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            Toast.makeText(this, granted
+                    ? "画像へのアクセスが許可されました"
+                    : "許可されなかったため、スクリーンショットを監視できません", Toast.LENGTH_LONG).show();
+            refresh();
+        }
+    }
+
+    private void buildUi() {
+        building = true;
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.WHITE);
+
+        root.addView(Ui.headerBand(this, "黒猫スクショ転送",
+                "BOOXのスクリーンショットを Drive / OneDrive へ自動転送"));
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(28, 8, 28, 28);
+        root.addView(body);
+
+        // ---- Permission card (only visible while image access is missing) ----
+        permCard = Ui.card(this);
+        permCard.addView(Ui.cardTitle(this, "画像へのアクセスが必要です"));
+        permCard.addView(Ui.line(this,
+                "スクリーンショットを自動で見つけるため、画像へのアクセス許可が1回だけ必要です。許可すると「Screenshots」フォルダを自動で監視します。"));
+        permCard.addView(Ui.primaryButton(this, "画像へのアクセスを許可する", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                requestPermissions(new String[]{MediaStoreSource.permissionName()}, REQ_PERM_IMAGES);
+            }
+        }));
+        body.addView(permCard);
+
+        // ---- Status card ----
+        body.addView(Ui.sectionBar(this, "状態"));
+        LinearLayout statusCard = Ui.card(this);
+        valMonitor = Ui.addRow(this, statusCard, "監視：");
+        valSource = Ui.addRow(this, statusCard, "監視フォルダ：");
+        statusCard.addView(Ui.divider(this));
+        valLastCheck = Ui.addRow(this, statusCard, "最終確認：");
+        valPending = Ui.addRow(this, statusCard, "未送信：");
+        valLastUploaded = Ui.addRow(this, statusCard, "最後に送ったもの：");
+        valNetNote = Ui.line(this, "");
+        valNetNote.setVisibility(View.GONE);
+        statusCard.addView(valNetNote);
+        body.addView(statusCard);
+
+        // ---- Destination cards ----
+        body.addView(Ui.sectionBar(this, "送り先"));
+        LinearLayout gdCard = Ui.card(this);
+        gdCard.addView(Ui.cardTitle(this, "Google Drive"));
+        gdStatus = Ui.line(this, "");
+        gdCard.addView(gdStatus);
+        gdFolder = Ui.line(this, "");
+        gdCard.addView(gdFolder);
+        body.addView(gdCard);
+
+        LinearLayout odCard = Ui.card(this);
+        odCard.addView(Ui.cardTitle(this, "OneDrive"));
+        odStatus = Ui.line(this, "");
+        odCard.addView(odStatus);
+        odFolder = Ui.line(this, "");
+        odCard.addView(odFolder);
+        body.addView(odCard);
+
+        // ---- Send conditions card ----
+        body.addView(Ui.sectionBar(this, "送信の設定"));
+        LinearLayout condCard = Ui.card(this);
+        condCard.addView(Ui.cardTitle(this, "自動転送"));
+        autoBox = Ui.bigCheck(this, "自動転送 ON（約20秒ごとに確認）", prefs().getBoolean("auto_on", false), new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean on = autoBox.isChecked();
+                prefs().edit().putBoolean("auto_on", on).apply();
+                if (on) startSyncService(); else stopSyncService();
+                refresh();
+            }
+        });
+        condCard.addView(autoBox);
+        condCard.addView(Ui.divider(this));
+        condCard.addView(Ui.cardTitle(this, "送るタイミング"));
+        RadioGroup rg = new RadioGroup(this);
+        wifiOnlyBtn = new RadioButton(this);
+        wifiOnlyBtn.setText("Wi-Fiのときだけ送る");
+        wifiOnlyBtn.setTextSize(20);
+        wifiOnlyBtn.setTextColor(Color.BLACK);
+        wifiOnlyBtn.setPadding(0, 10, 0, 10);
+        alwaysBtn = new RadioButton(this);
+        alwaysBtn.setText("いつでも送る");
+        alwaysBtn.setTextSize(20);
+        alwaysBtn.setTextColor(Color.BLACK);
+        alwaysBtn.setPadding(0, 10, 0, 10);
+        rg.addView(wifiOnlyBtn);
+        rg.addView(alwaysBtn);
+        boolean wifiOnly = prefs().getBoolean("wifi_only", true);
+        (wifiOnly ? wifiOnlyBtn : alwaysBtn).setChecked(true);
+        rg.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener() {
+            @Override public void onCheckedChanged(RadioGroup g, int id) {
+                prefs().edit().putBoolean("wifi_only", wifiOnlyBtn.isChecked()).apply();
+                refresh();
+            }
+        });
+        condCard.addView(rg);
+        body.addView(condCard);
+
+        // ---- Actions ----
+        body.addView(Ui.primaryButton(this, "未送信を今すぐ送る", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Toast.makeText(MainActivity.this, "確認しています…", Toast.LENGTH_SHORT).show();
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        SyncService.scan(MainActivity.this);
+                        runOnUiThread(new Runnable() { @Override public void run() { refresh(); } });
+                    }
+                }).start();
+            }
+        }));
+        body.addView(Ui.bigButton(this, "接続設定", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, SettingsActivity.class));
+            }
+        }));
+
+        body.addView(Ui.footer(this, "ShotSync v1.0"));
+
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(Color.WHITE);
+        sv.addView(root);
+        setContentView(sv);
+        building = false;
+    }
+
+    private void refresh() {
+        if (building || valMonitor == null) return;
+        SharedPreferences p = prefs();
+
+        permCard.setVisibility(MediaStoreSource.hasPermission(this) ? View.GONE : View.VISIBLE);
+
+        valMonitor.setText(p.getBoolean("auto_on", false) ? "ON（監視中）" : "OFF");
+        String active = p.getString("src_active", "");
+        if ("saf".equals(active)) {
+            valSource.setText("以前に選んだフォルダ（予備）");
+        } else {
+            valSource.setText("Screenshots（固定）");
+        }
+        valLastCheck.setText(p.getString("last_check", "まだ確認していません"));
+        valPending.setText(p.getInt("pending", 0) + " 件");
+        String last = p.getString("last_uploaded", "");
+        valLastUploaded.setText(last == null || last.isEmpty() ? "なし" : last);
+        if (p.getBoolean("net_blocked", false)) {
+            valNetNote.setText("※ Wi-Fi接続待ちです（Wi-Fiのときだけ送る設定）");
+            valNetNote.setVisibility(View.VISIBLE);
+        } else {
+            valNetNote.setVisibility(View.GONE);
+        }
+
+        boolean gdOn = p.getBoolean("gdrive_enabled", true);
+        String gdAccount = p.getString("gd_account", "");
+        boolean gdConn = SyncService.gDriveConnected(this);
+        if (!gdOn) {
+            gdStatus.setText("○ 無効（送りません）");
+        } else if (gdConn) {
+            gdStatus.setText("● 接続済み" + (gdAccount != null && !gdAccount.isEmpty() ? "（" + gdAccount + "）" : ""));
+        } else {
+            gdStatus.setText("○ 未接続（接続設定から接続してください）");
+        }
+        gdFolder.setText("フォルダ：" + p.getString("gd_folder", GDriveConfig.DEFAULT_FOLDER));
+
+        boolean odOn = p.getBoolean("onedrive_enabled", true);
+        String odAccount = p.getString("od_account", "");
+        boolean odConn = SyncService.oneDriveConnected(this);
+        if (!odOn) {
+            odStatus.setText("○ 無効（送りません）");
+        } else if (odConn) {
+            odStatus.setText("● 接続済み" + (odAccount != null && !odAccount.isEmpty() ? "（" + odAccount + "）" : ""));
+        } else {
+            odStatus.setText("○ 未接続（接続設定から接続してください）");
+        }
+        String odFolderName = p.getString("od_folder", "BOOX Screenshots");
+        odFolder.setText("フォルダ：" + odFolderName);
+    }
+
+    private void startSyncService() {
+        Intent svc = new Intent(this, SyncService.class);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
+            else startService(svc);
+        } catch (Exception e) {
+            Toast.makeText(this, "自動転送を開始できませんでした", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void stopSyncService() {
+        stopService(new Intent(this, SyncService.class));
+    }
+}

@@ -9,9 +9,13 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.view.View;
+import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
@@ -30,6 +34,9 @@ public class MainActivity extends Activity {
     private TextView valLastUploaded;
     private TextView valNetNote;
     private LinearLayout permCard;
+    private LinearLayout guideCard;
+    private Button guideShowBtn;
+    private Button battBtn;
     private TextView gdStatus;
     private TextView gdFolder;
     private TextView odStatus;
@@ -128,6 +135,49 @@ public class MainActivity extends Activity {
         statusCard.addView(valNetNote);
         body.addView(statusCard);
 
+        // ---- BOOX guide card (dismissible) ----
+        body.addView(Ui.sectionBar(this, "BOOXでの準備"));
+        guideCard = Ui.card(this);
+        guideCard.addView(Ui.cardTitle(this, "最初に1回だけの設定（BOOX）"));
+        guideCard.addView(Ui.line(this,
+                "BOOXは初期設定のままだと、画面を閉じたり再起動したりすると監視が止まってしまいます。次の2つを設定してください（アプリからは変更できないため、手動でお願いします）。"));
+        guideCard.addView(Ui.line(this,
+                "【1】フリーズの解除：アプリ一覧の雪のマーク（フリーズ設定）を開き、「黒猫スクショ転送」のスイッチをOFFにします。"));
+        guideCard.addView(Ui.line(this,
+                "【2】バックグラウンド動作：このアプリのアイコンを長押し→「自分用に設定」→「他」タブで、「バックグラウンドで動作を続ける」を一番長いものにします。"));
+        guideCard.addView(Ui.line(this,
+                "【3】電池の最適化（Android標準）：下のボタンから、このアプリを電池の最適化の対象外にします。"));
+        battBtn = Ui.bigButton(this, "電池の最適化を無効にする", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try {
+                    Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                    i.setData(Uri.parse("package:" + getPackageName()));
+                    startActivity(i);
+                } catch (Exception e) {
+                    try {
+                        startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                    } catch (Exception ignored) {
+                        Toast.makeText(MainActivity.this, "設定画面を開けませんでした", Toast.LENGTH_LONG).show();
+                    }
+                }
+            }
+        });
+        guideCard.addView(battBtn);
+        guideCard.addView(Ui.bigButton(this, "確認しました（この案内を閉じる）", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                prefs().edit().putBoolean("boox_guide_done", true).apply();
+                refresh();
+            }
+        }));
+        body.addView(guideCard);
+        guideShowBtn = Ui.bigButton(this, "BOOX設定の案内を表示する", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                prefs().edit().putBoolean("boox_guide_done", false).apply();
+                refresh();
+            }
+        });
+        body.addView(guideShowBtn);
+
         // ---- Destination cards ----
         body.addView(Ui.sectionBar(this, "送り先"));
         LinearLayout gdCard = Ui.card(this);
@@ -203,7 +253,7 @@ public class MainActivity extends Activity {
             }
         }));
 
-        body.addView(Ui.footer(this, "ShotSync v1.0"));
+        body.addView(Ui.footer(this, "ShotSync v1.01"));
 
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(Color.WHITE);
@@ -217,6 +267,19 @@ public class MainActivity extends Activity {
         SharedPreferences p = prefs();
 
         permCard.setVisibility(MediaStoreSource.hasPermission(this) ? View.GONE : View.VISIBLE);
+
+        boolean guideDone = p.getBoolean("boox_guide_done", false);
+        if (guideCard != null) guideCard.setVisibility(guideDone ? View.GONE : View.VISIBLE);
+        if (guideShowBtn != null) guideShowBtn.setVisibility(guideDone ? View.VISIBLE : View.GONE);
+        if (battBtn != null) {
+            boolean exempt = false;
+            try {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                exempt = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+            } catch (Exception ignored) {}
+            battBtn.setText(exempt ? "電池の最適化：対象外になっています（OK）" : "電池の最適化を無効にする");
+            battBtn.setEnabled(!exempt);
+        }
 
         valMonitor.setText(p.getBoolean("auto_on", false) ? "ON（監視中）" : "OFF");
         String active = p.getString("src_active", "");

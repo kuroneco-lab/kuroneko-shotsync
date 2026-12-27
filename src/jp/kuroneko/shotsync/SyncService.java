@@ -110,6 +110,13 @@ public class SyncService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_SCAN_NOW.equals(intent.getAction())) {
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try { scan(SyncService.this); } catch (Exception ignored) {}
+                }
+            }, "shotsync-manual").start();
+        }
         if (!running) {
             running = true;
             worker = new Thread(new Runnable() {
@@ -142,10 +149,18 @@ public class SyncService extends Service {
         Notification.Builder b = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, CH_RUNNING)
                 : new Notification.Builder(this);
+        Intent scanIntent = new Intent(this, SyncService.class);
+        scanIntent.setAction(ACTION_SCAN_NOW);
+        PendingIntent scanPi = Build.VERSION.SDK_INT >= 26
+                ? PendingIntent.getForegroundService(this, 1, scanIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)
+                : PendingIntent.getService(this, 1, scanIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT);
         return b.setContentTitle("黒猫スクショ転送：監視中")
                 .setContentText(text)
                 .setSmallIcon(android.R.drawable.stat_sys_upload)
                 .setContentIntent(pi)
+                .addAction(android.R.drawable.ic_popup_sync, "今すぐ同期", scanPi)
                 .setOngoing(true)
                 .build();
     }

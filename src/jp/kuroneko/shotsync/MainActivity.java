@@ -109,6 +109,19 @@ public class MainActivity extends Activity {
         body.setPadding(28, 8, 28, 28);
         root.addView(body);
 
+        // ---- Sync now (top) ----
+        body.addView(Ui.primaryButton(this, "未送信を今すぐ送る", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Toast.makeText(MainActivity.this, "確認しています…", Toast.LENGTH_SHORT).show();
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        SyncService.scan(MainActivity.this);
+                        runOnUiThread(new Runnable() { @Override public void run() { refresh(); } });
+                    }
+                }).start();
+            }
+        }));
+
         // ---- Permission card (only visible while image access is missing) ----
         permCard = Ui.card(this);
         permCard.addView(Ui.cardTitle(this, "画像へのアクセスが必要です"));
@@ -236,24 +249,13 @@ public class MainActivity extends Activity {
         body.addView(condCard);
 
         // ---- Actions ----
-        body.addView(Ui.primaryButton(this, "未送信を今すぐ送る", new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                Toast.makeText(MainActivity.this, "確認しています…", Toast.LENGTH_SHORT).show();
-                new Thread(new Runnable() {
-                    @Override public void run() {
-                        SyncService.scan(MainActivity.this);
-                        runOnUiThread(new Runnable() { @Override public void run() { refresh(); } });
-                    }
-                }).start();
-            }
-        }));
         body.addView(Ui.bigButton(this, "接続設定", new View.OnClickListener() {
             @Override public void onClick(View v) {
                 startActivity(new Intent(MainActivity.this, SettingsActivity.class));
             }
         }));
 
-        body.addView(Ui.footer(this, "ShotSync v1.02"));
+        body.addView(Ui.footer(this, "ShotSync v1.03"));
 
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(Color.WHITE);

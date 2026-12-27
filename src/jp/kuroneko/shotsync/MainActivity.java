@@ -255,7 +255,7 @@ public class MainActivity extends Activity {
             }
         }));
 
-        body.addView(Ui.footer(this, "ShotSync v1.03"));
+        body.addView(Ui.footer(this, "ShotSync v1.1"));
 
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(Color.WHITE);
@@ -288,7 +288,7 @@ public class MainActivity extends Activity {
         if ("saf".equals(active)) {
             valSource.setText("以前に選んだフォルダ（予備）");
         } else {
-            valSource.setText("Screenshots（固定）");
+            valSource.setText(MediaStoreSource.folderName(this));
         }
         valLastCheck.setText(p.getString("last_check", "まだ確認していません"));
         valPending.setText(p.getInt("pending", 0) + " 件");

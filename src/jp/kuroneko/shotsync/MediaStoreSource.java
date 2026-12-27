@@ -3,6 +3,7 @@ package jp.kuroneko.shotsync;
 import android.Manifest;
 import android.content.ContentUris;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
@@ -31,6 +32,18 @@ public class MediaStoreSource {
         public long dateAddedSec;
     }
 
+    /** Name of the folder to watch (setting; default "Screenshots"). */
+    public static String folderName(Context c) {
+        try {
+            SharedPreferences p = c.getSharedPreferences("shotsync", Context.MODE_PRIVATE);
+            String f = p.getString("ms_folder", "Screenshots");
+            if (f != null) f = f.trim();
+            return (f == null || f.isEmpty()) ? "Screenshots" : f;
+        } catch (Exception e) {
+            return "Screenshots";
+        }
+    }
+
     /** Runtime permission needed to read images via MediaStore on this API level. */
     public static String permissionName() {
         return Build.VERSION.SDK_INT >= 33
@@ -51,22 +64,22 @@ public class MediaStoreSource {
         try { return cur.getColumnIndex(name); } catch (Exception e) { return -1; }
     }
 
-    private static boolean isScreenshot(Cursor cur, int iRel, int iBucket, int iData) {
+    private static boolean isScreenshot(Cursor cur, int iRel, int iBucket, int iData, String folder) {
         boolean anyHint = false;
         if (iRel >= 0 && !cur.isNull(iRel)) {
             anyHint = true;
             String rel = cur.getString(iRel);
-            if (rel != null && rel.contains("Screenshots")) return true;
+            if (rel != null && rel.contains(folder)) return true;
         }
         if (iBucket >= 0 && !cur.isNull(iBucket)) {
             anyHint = true;
             String bucket = cur.getString(iBucket);
-            if (bucket != null && bucket.equals("Screenshots")) return true;
+            if (bucket != null && bucket.equals(folder)) return true;
         }
         if (iData >= 0 && !cur.isNull(iData)) {
             anyHint = true;
             String data = cur.getString(iData);
-            if (data != null && data.contains("/Screenshots/")) return true;
+            if (data != null && data.contains("/" + folder + "/")) return true;
         }
         // No location hints at all on this device/provider: accept the row rather
         // than silently never syncing (caller filters by image type already).
@@ -79,6 +92,7 @@ public class MediaStoreSource {
      * empty list when it succeeded but there are no screenshots yet.
      */
     public static List<Shot> queryScreenshots(Context c) {
+        String folder = folderName(c);
         List<Shot> out = new ArrayList<Shot>();
         String[] proj = new String[]{
                 MediaStore.Images.Media._ID,
@@ -111,7 +125,7 @@ public class MediaStoreSource {
             int iData = col(cur, MediaStore.Images.Media.DATA);
             if (iId < 0) return null;
             while (cur.moveToNext() && out.size() < 1000) {
-                if (!isScreenshot(cur, iRel, iBucket, iData)) continue;
+                if (!isScreenshot(cur, iRel, iBucket, iData, folder)) continue;
                 Shot s = new Shot();
                 s.id = cur.getLong(iId);
                 s.uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, s.id);

@@ -39,6 +39,8 @@ public class SettingsActivity extends Activity {
     private TextView srcPermView;
     private TextView srcActiveView;
     private TextView srcSafView;
+    private TextView srcFolderView;
+    private EditText srcFolderInput;
     private Button permButton;
     private TextView gdStatusView;
     private CheckBox gdOnBox;
@@ -443,9 +445,22 @@ public class SettingsActivity extends Activity {
         // ---- 1. Screenshot source (fixed in v0.3) ----
         body.addView(Ui.sectionBar(this, "1. スクリーンショット"));
         body.addView(Ui.caption(this,
-                "BOOXのスクリーンショットは、端末内の「Screenshots」フォルダに自動で保存されます。保存先はBOOX側では変更できないため、このアプリはそのフォルダを固定で監視します。フォルダを選ぶ必要はありません。"));
+                "スクリーンショットが保存されるフォルダを監視します。BOOXでは「Screenshots」フォルダに自動で保存されるので、通常は変更不要です。一般のAndroidスマホなどで保存先フォルダの名前が違う場合だけ、下のフォルダ名を変更してください。"));
         LinearLayout srcCard = Ui.card(this);
-        srcCard.addView(Ui.line(this, "監視フォルダ：Screenshots（固定）"));
+        srcFolderView = Ui.line(this, "");
+        srcCard.addView(srcFolderView);
+        srcCard.addView(Ui.label(this, "監視するフォルダ名", 20, true));
+        LinearLayout srcFolderRow = new LinearLayout(this);
+        srcFolderRow.setOrientation(LinearLayout.HORIZONTAL);
+        srcFolderInput = Ui.bigEdit(this, "Screenshots", prefs().getString("ms_folder", "Screenshots"));
+        srcFolderRow.addView(srcFolderInput,
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        srcFolderRow.addView(Ui.smallButton(this, "保存", new View.OnClickListener() {
+            @Override public void onClick(View v) { saveSrcFolder(); }
+        }));
+        srcCard.addView(srcFolderRow);
+        srcCard.addView(Ui.caption(this,
+                "変更すると、その名前のフォルダだけを監視します。変更した時点でフォルダ内に既にある画像は送信されず、新しく撮ったスクショから対象になります。"));
         srcPermView = Ui.line(this, "");
         srcCard.addView(srcPermView);
         srcActiveView = Ui.line(this, "");
@@ -618,7 +633,7 @@ public class SettingsActivity extends Activity {
         odCard.addView(odAdvancedBox);
         body.addView(odCard);
 
-        body.addView(Ui.footer(this, "ShotSync v1.03"));
+        body.addView(Ui.footer(this, "ShotSync v1.1"));
 
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(Color.WHITE);
@@ -626,9 +641,19 @@ public class SettingsActivity extends Activity {
         setContentView(sv);
     }
 
+    private void saveSrcFolder() {
+        String f = srcFolderInput.getText().toString().trim();
+        if (f.isEmpty()) f = "Screenshots";
+        prefs().edit().putString("ms_folder", f).apply();
+        srcFolderInput.setText(f);
+        Toast.makeText(this, "監視フォルダを「" + f + "」にしました", Toast.LENGTH_LONG).show();
+        refresh();
+    }
+
     private void refresh() {
         SharedPreferences p = prefs();
 
+        srcFolderView.setText("監視フォルダ：" + MediaStoreSource.folderName(this));
         boolean perm = MediaStoreSource.hasPermission(this);
         srcPermView.setText("画像へのアクセス：" + (perm ? "許可済み" : "未許可（下のボタンから許可してください）"));
         permButton.setVisibility(perm ? View.GONE : View.VISIBLE);
@@ -636,7 +661,7 @@ public class SettingsActivity extends Activity {
         if ("saf".equals(active)) {
             srcActiveView.setText("監視の状態：以前に選んだフォルダで監視しています");
         } else if (perm) {
-            srcActiveView.setText("監視の状態：Screenshots を監視します");
+            srcActiveView.setText("監視の状態：" + MediaStoreSource.folderName(this) + " を監視します");
         } else {
             srcActiveView.setText("監視の状態：許可があると監視を始めます");
         }

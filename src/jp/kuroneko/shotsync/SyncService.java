@@ -351,6 +351,14 @@ public class SyncService extends Service {
             msOk = msItems != null;
         }
 
+        // If the watched folder name changed, redo the baseline for the new
+        // folder so its existing images are not all uploaded at once.
+        String msFolder = MediaStoreSource.folderName(c);
+        if (!msFolder.equals(p.getString("ms_baseline_folder", null))) {
+            p.edit().putBoolean("ms_baseline_done", false)
+                    .putString("ms_baseline_folder", msFolder).apply();
+        }
+
         // Anti-flood baseline: the first successful MediaStore scan records all
         // currently existing screenshots as already-seen, so the history is
         // never uploaded. Only images added afterwards become candidates.

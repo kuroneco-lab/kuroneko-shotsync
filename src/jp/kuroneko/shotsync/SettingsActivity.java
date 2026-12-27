@@ -618,7 +618,7 @@ public class SettingsActivity extends Activity {
         odCard.addView(odAdvancedBox);
         body.addView(odCard);
 
-        body.addView(Ui.footer(this, "ShotSync v1.01"));
+        body.addView(Ui.footer(this, "ShotSync v1.02"));
 
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(Color.WHITE);

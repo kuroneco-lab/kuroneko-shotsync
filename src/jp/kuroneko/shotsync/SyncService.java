@@ -160,8 +160,9 @@ public class SyncService extends Service {
         Notification.Builder b = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(c, CH_DONE)
                 : new Notification.Builder(c);
-        Notification n = b.setContentTitle("転送しました")
-                .setContentText(fileName + " → " + destLabel)
+        String when = new SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.JAPAN).format(new Date());
+        Notification n = b.setContentTitle(fileName)
+                .setContentText(when + " → " + destLabel)
                 .setSmallIcon(android.R.drawable.stat_sys_upload_done)
                 .setContentIntent(pi)
                 .setAutoCancel(true)

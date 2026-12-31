@@ -44,6 +44,7 @@ public class MainActivity extends Activity {
     private TextView odStatus;
     private TextView odFolder;
     private Button monitorBtn;
+    private CheckBox residentBox;
     private CheckBox deleteBox;
     private RadioButton wifiOnlyBtn;
     private RadioButton alwaysBtn;
@@ -67,6 +68,7 @@ public class MainActivity extends Activity {
         buildUi();
         refresh();
         if (prefs().getBoolean("auto_on", false)) startSyncService();
+        else if (prefs().getBoolean("off_resident", true) && prefs().getBoolean("was_resident", false)) startSyncService();
     }
 
     @Override
@@ -143,7 +145,12 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) {
                 boolean on = !prefs().getBoolean("auto_on", false);
                 prefs().edit().putBoolean("auto_on", on).apply();
-                if (on) startSyncService(); else stopSyncService();
+                if (on) startSyncService();
+                else if (prefs().getBoolean("off_resident", true)) sendMonitorOff();
+                else {
+                    prefs().edit().putBoolean("was_resident", false).apply();
+                    stopSyncService();
+                }
                 refresh();
             }
         });
@@ -264,6 +271,21 @@ public class MainActivity extends Activity {
         });
         condCard.addView(rg);
         condCard.addView(Ui.divider(this));
+        residentBox = Ui.bigCheck(this, "監視OFFのときも常駐する", prefs().getBoolean("off_resident", true), new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean res = residentBox.isChecked();
+                prefs().edit().putBoolean("off_resident", res).apply();
+                if (!prefs().getBoolean("auto_on", false)) {
+                    if (res) startSyncService();
+                    else {
+                        prefs().edit().putBoolean("was_resident", false).apply();
+                        stopSyncService();
+                    }
+                }
+                refresh();
+            }
+        });
+        condCard.addView(residentBox);
         deleteBox = Ui.bigCheck(this, "送信できたら端末から削除する", prefs().getBoolean("delete_after", false), new View.OnClickListener() {
             @Override public void onClick(View v) {
                 prefs().edit().putBoolean("delete_after", deleteBox.isChecked()).apply();
@@ -280,7 +302,7 @@ public class MainActivity extends Activity {
             }
         }));
 
-        body.addView(Ui.footer(this, "ShotSync v1.2"));
+        body.addView(Ui.footer(this, "ShotSync v1.21"));
 
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(Color.WHITE);
@@ -309,7 +331,7 @@ public class MainActivity extends Activity {
         }
 
         boolean monOn = p.getBoolean("auto_on", false);
-        valMonitor.setText(monOn ? "ON（監視中）" : "OFF");
+        valMonitor.setText(monOn ? "ON（監視中）" : (p.getBoolean("off_resident", true) ? "OFF（常駐中）" : "OFF"));
         if (monitorBtn != null) {
             monitorBtn.setText(monOn ? "監視 ON" : "監視 OFF");
             GradientDrawable mbg = new GradientDrawable();
@@ -369,6 +391,17 @@ public class MainActivity extends Activity {
             else startService(svc);
         } catch (Exception e) {
             Toast.makeText(this, "自動転送を開始できませんでした", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void sendMonitorOff() {
+        Intent svc = new Intent(this, SyncService.class);
+        svc.setAction(SyncService.ACTION_MONITOR_OFF);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
+            else startService(svc);
+        } catch (Exception e) {
+            Toast.makeText(this, "監視を止められませんでした", Toast.LENGTH_LONG).show();
         }
     }
 

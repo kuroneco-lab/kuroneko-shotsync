@@ -34,6 +34,7 @@ import java.util.Set;
 public class SyncService extends Service {
     public static final String ACTION_SCAN_NOW = "jp.kuroneko.shotsync.SCAN_NOW";
     public static final String ACTION_MONITOR_OFF = "jp.kuroneko.shotsync.MONITOR_OFF";
+    public static final String ACTION_MONITOR_ON = "jp.kuroneko.shotsync.MONITOR_ON";
     public static final String ACTION_STATUS = "jp.kuroneko.shotsync.STATUS";
     public static final String PREFS = "shotsync";
     public static final String CH_RUNNING = "running";
@@ -108,19 +109,56 @@ public class SyncService extends Service {
     public void onCreate() {
         super.onCreate();
         createChannels(this);
-        startForeground(1, buildRunningNotification("スクリーンショットを監視しています"));
+        prefs(this).edit().putBoolean("was_resident", true).apply();
+        startForeground(1, currentNotification());
+    }
+
+    /** Foreground notification matching the current monitor state. */
+    private Notification currentNotification() {
+        if (prefs(this).getBoolean("auto_on", false)) {
+            return buildRunningNotification("スクリーンショットを監視しています");
+        }
+        return buildOffNotification();
+    }
+
+    private PendingIntent serviceActionPi(int requestCode, String action) {
+        Intent i = new Intent(this, SyncService.class);
+        i.setAction(action);
+        return Build.VERSION.SDK_INT >= 26
+                ? PendingIntent.getForegroundService(this, requestCode, i,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)
+                : PendingIntent.getService(this, requestCode, i,
+                        PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && ACTION_MONITOR_OFF.equals(intent.getAction())) {
+        String action = intent == null ? null : intent.getAction();
+        if (ACTION_MONITOR_OFF.equals(action)) {
             prefs(this).edit().putBoolean("auto_on", false).apply();
-            running = false;
-            if (worker != null) worker.interrupt();
+            if (prefs(this).getBoolean("off_resident", true)) {
+                // v1.21: stay resident with the OFF notification; the
+                // poll loop below keeps running but skips scans.
+                prefs(this).edit().putBoolean("was_resident", true).apply();
+                startForeground(1, buildOffNotification());
+                broadcastStatus(this);
+            } else {
+                prefs(this).edit().putBoolean("was_resident", false).apply();
+                running = false;
+                if (worker != null) worker.interrupt();
+                broadcastStatus(this);
+                stopForeground(true);
+                stopSelf();
+                return START_NOT_STICKY;
+            }
+        } else if (ACTION_MONITOR_ON.equals(action)) {
+            prefs(this).edit().putBoolean("auto_on", true).putBoolean("was_resident", true).apply();
+            startForeground(1, buildRunningNotification("スクリーンショットを監視しています"));
             broadcastStatus(this);
-            stopForeground(true);
-            stopSelf();
-            return START_NOT_STICKY;
+        } else if (action == null) {
+            // Plain (re)start, e.g. from the app or after boot: show
+            // the notification that matches the saved state.
+            startForeground(1, currentNotification());
         }
         if (intent != null && ACTION_SCAN_NOW.equals(intent.getAction())) {
             new Thread(new Runnable() {
@@ -134,7 +172,9 @@ public class SyncService extends Service {
             worker = new Thread(new Runnable() {
                 @Override public void run() {
                     while (running) {
-                        try { scan(SyncService.this); } catch (Exception ignored) {}
+                        if (prefs(SyncService.this).getBoolean("auto_on", false)) {
+                            try { scan(SyncService.this); } catch (Exception ignored) {}
+                        }
                         try { Thread.sleep(POLL_MS); } catch (InterruptedException e) { break; }
                     }
                 }
@@ -181,6 +221,24 @@ public class SyncService extends Service {
                 .setContentIntent(pi)
                 .addAction(android.R.drawable.ic_popup_sync, "今すぐ同期", scanPi)
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "監視OFF", offPi)
+                .setOngoing(true)
+                .build();
+    }
+
+    /** v1.21: notification shown while monitoring is OFF but the service stays resident. */
+    private Notification buildOffNotification() {
+        Intent open = new Intent(this, MainActivity.class);
+        PendingIntent pi = PendingIntent.getActivity(this, 0, open,
+                PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0));
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(this, CH_RUNNING)
+                : new Notification.Builder(this);
+        return b.setContentTitle("黒猫スクショ転送：監視OFF中")
+                .setContentText("自動転送は止まっています（常駐中）")
+                .setSmallIcon(android.R.drawable.stat_sys_upload)
+                .setContentIntent(pi)
+                .addAction(android.R.drawable.ic_popup_sync, "今すぐ同期", serviceActionPi(1, ACTION_SCAN_NOW))
+                .addAction(android.R.drawable.ic_media_play, "監視ON", serviceActionPi(4, ACTION_MONITOR_ON))
                 .setOngoing(true)
                 .build();
     }

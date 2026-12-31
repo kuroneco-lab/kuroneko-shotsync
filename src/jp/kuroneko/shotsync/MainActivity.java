@@ -302,7 +302,7 @@ public class MainActivity extends Activity {
             }
         }));
 
-        body.addView(Ui.footer(this, "ShotSync v1.21"));
+        body.addView(Ui.footer(this, "ShotSync v1.22"));
 
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(Color.WHITE);

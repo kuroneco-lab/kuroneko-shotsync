@@ -235,7 +235,8 @@ public class SyncService extends Service {
                 : new Notification.Builder(this);
         return b.setContentTitle("黒猫スクショ転送：監視OFF中")
                 .setContentText("自動転送は止まっています（常駐中）")
-                .setSmallIcon(android.R.drawable.stat_sys_upload)
+                // v1.22: static (no-animation) icon while monitoring is off
+                .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
                 .setContentIntent(pi)
                 .addAction(android.R.drawable.ic_popup_sync, "今すぐ同期", serviceActionPi(1, ACTION_SCAN_NOW))
                 .addAction(android.R.drawable.ic_media_play, "監視ON", serviceActionPi(4, ACTION_MONITOR_ON))

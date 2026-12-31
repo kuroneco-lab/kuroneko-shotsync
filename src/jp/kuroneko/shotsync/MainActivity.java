@@ -9,12 +9,14 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
@@ -41,7 +43,8 @@ public class MainActivity extends Activity {
     private TextView gdFolder;
     private TextView odStatus;
     private TextView odFolder;
-    private CheckBox autoBox;
+    private Button monitorBtn;
+    private CheckBox deleteBox;
     private RadioButton wifiOnlyBtn;
     private RadioButton alwaysBtn;
     private boolean building = false;
@@ -109,8 +112,10 @@ public class MainActivity extends Activity {
         body.setPadding(28, 8, 28, 28);
         root.addView(body);
 
-        // ---- Sync now (top) ----
-        body.addView(Ui.primaryButton(this, "未送信を今すぐ送る", new View.OnClickListener() {
+        // ---- Sync now + monitor toggle (top row, v1.2) ----
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button syncBtn = Ui.primaryButton(this, "未送信を今すぐ送る", new View.OnClickListener() {
             @Override public void onClick(View v) {
                 Toast.makeText(MainActivity.this, "確認しています…", Toast.LENGTH_SHORT).show();
                 new Thread(new Runnable() {
@@ -120,7 +125,30 @@ public class MainActivity extends Activity {
                     }
                 }).start();
             }
-        }));
+        });
+        LinearLayout.LayoutParams syncLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f);
+        syncLp.setMargins(0, 8, 10, 8);
+        syncBtn.setLayoutParams(syncLp);
+        topRow.addView(syncBtn);
+        monitorBtn = new Button(this);
+        monitorBtn.setTextSize(20);
+        monitorBtn.setAllCaps(false);
+        monitorBtn.setPadding(8, 22, 8, 22);
+        LinearLayout.LayoutParams monLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
+        monLp.setMargins(0, 8, 0, 8);
+        monitorBtn.setLayoutParams(monLp);
+        monitorBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean on = !prefs().getBoolean("auto_on", false);
+                prefs().edit().putBoolean("auto_on", on).apply();
+                if (on) startSyncService(); else stopSyncService();
+                refresh();
+            }
+        });
+        topRow.addView(monitorBtn);
+        body.addView(topRow);
 
         // ---- Permission card (only visible while image access is missing) ----
         permCard = Ui.card(this);
@@ -212,17 +240,6 @@ public class MainActivity extends Activity {
         // ---- Send conditions card ----
         body.addView(Ui.sectionBar(this, "送信の設定"));
         LinearLayout condCard = Ui.card(this);
-        condCard.addView(Ui.cardTitle(this, "自動転送"));
-        autoBox = Ui.bigCheck(this, "自動転送 ON（約20秒ごとに確認）", prefs().getBoolean("auto_on", false), new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                boolean on = autoBox.isChecked();
-                prefs().edit().putBoolean("auto_on", on).apply();
-                if (on) startSyncService(); else stopSyncService();
-                refresh();
-            }
-        });
-        condCard.addView(autoBox);
-        condCard.addView(Ui.divider(this));
         condCard.addView(Ui.cardTitle(this, "送るタイミング"));
         RadioGroup rg = new RadioGroup(this);
         wifiOnlyBtn = new RadioButton(this);
@@ -246,6 +263,14 @@ public class MainActivity extends Activity {
             }
         });
         condCard.addView(rg);
+        condCard.addView(Ui.divider(this));
+        deleteBox = Ui.bigCheck(this, "送信できたら端末から削除する", prefs().getBoolean("delete_after", false), new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                prefs().edit().putBoolean("delete_after", deleteBox.isChecked()).apply();
+            }
+        });
+        condCard.addView(deleteBox);
+        condCard.addView(Ui.line(this, "削除するのは、ONにしている送信先すべてに送れた分だけです。"));
         body.addView(condCard);
 
         // ---- Actions ----
@@ -255,7 +280,7 @@ public class MainActivity extends Activity {
             }
         }));
 
-        body.addView(Ui.footer(this, "ShotSync v1.1"));
+        body.addView(Ui.footer(this, "ShotSync v1.2"));
 
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(Color.WHITE);
@@ -283,7 +308,17 @@ public class MainActivity extends Activity {
             battBtn.setEnabled(!exempt);
         }
 
-        valMonitor.setText(p.getBoolean("auto_on", false) ? "ON（監視中）" : "OFF");
+        boolean monOn = p.getBoolean("auto_on", false);
+        valMonitor.setText(monOn ? "ON（監視中）" : "OFF");
+        if (monitorBtn != null) {
+            monitorBtn.setText(monOn ? "監視 ON" : "監視 OFF");
+            GradientDrawable mbg = new GradientDrawable();
+            mbg.setColor(monOn ? Color.BLACK : Color.WHITE);
+            mbg.setStroke(4, Color.BLACK);
+            mbg.setCornerRadius(10);
+            monitorBtn.setBackground(mbg);
+            monitorBtn.setTextColor(monOn ? Color.WHITE : Color.BLACK);
+        }
         String active = p.getString("src_active", "");
         if ("saf".equals(active)) {
             valSource.setText("以前に選んだフォルダ（予備）");

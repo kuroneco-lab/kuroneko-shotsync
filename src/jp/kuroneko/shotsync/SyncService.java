@@ -14,8 +14,10 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
+import android.app.RecoverableSecurityException;
 import android.os.IBinder;
 import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 
 import org.json.JSONObject;
 
@@ -31,6 +33,7 @@ import java.util.Set;
 
 public class SyncService extends Service {
     public static final String ACTION_SCAN_NOW = "jp.kuroneko.shotsync.SCAN_NOW";
+    public static final String ACTION_MONITOR_OFF = "jp.kuroneko.shotsync.MONITOR_OFF";
     public static final String ACTION_STATUS = "jp.kuroneko.shotsync.STATUS";
     public static final String PREFS = "shotsync";
     public static final String CH_RUNNING = "running";
@@ -110,6 +113,15 @@ public class SyncService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_MONITOR_OFF.equals(intent.getAction())) {
+            prefs(this).edit().putBoolean("auto_on", false).apply();
+            running = false;
+            if (worker != null) worker.interrupt();
+            broadcastStatus(this);
+            stopForeground(true);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         if (intent != null && ACTION_SCAN_NOW.equals(intent.getAction())) {
             new Thread(new Runnable() {
                 @Override public void run() {
@@ -156,11 +168,19 @@ public class SyncService extends Service {
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)
                 : PendingIntent.getService(this, 1, scanIntent,
                         PendingIntent.FLAG_UPDATE_CURRENT);
+        Intent offIntent = new Intent(this, SyncService.class);
+        offIntent.setAction(ACTION_MONITOR_OFF);
+        PendingIntent offPi = Build.VERSION.SDK_INT >= 26
+                ? PendingIntent.getForegroundService(this, 3, offIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)
+                : PendingIntent.getService(this, 3, offIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT);
         return b.setContentTitle("黒猫スクショ転送：監視中")
                 .setContentText(text)
                 .setSmallIcon(android.R.drawable.stat_sys_upload)
                 .setContentIntent(pi)
                 .addAction(android.R.drawable.ic_popup_sync, "今すぐ同期", scanPi)
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "監視OFF", offPi)
                 .setOngoing(true)
                 .build();
     }
@@ -325,6 +345,7 @@ public class SyncService extends Service {
         SharedPreferences p = prefs(c);
         String now = new SimpleDateFormat("yyyy/MM/dd HH:mm:ss", Locale.JAPAN).format(new Date());
         boolean wifiOnly = p.getBoolean("wifi_only", true);
+        boolean deleteAfter = p.getBoolean("delete_after", false);
         boolean netOk = isNetworkOk(c, wifiOnly);
 
         // Destinations (explicit kinds, unchanged from v0.2)
@@ -440,6 +461,7 @@ public class SyncService extends Service {
         }
 
         int pendingFiles = 0;
+        List<Uri> consentUris = new ArrayList<Uri>();
         String lastUploaded = p.getString("last_uploaded", "");
         for (SrcFile f : files) {
             // --- Google Drive (direct, Drive API) ---
@@ -521,7 +543,21 @@ public class SyncService extends Service {
             if (gdOn && !p.getBoolean("done_" + KIND_GDRIVE + "_" + f.keyId + "_" + f.modified + "_" + f.size, false)) filePending = true;
             if (odOn && !p.getBoolean("done_" + KIND_ONEDRIVE + "_" + f.keyId + "_" + f.modified + "_" + f.size, false)) filePending = true;
             if (filePending) pendingFiles++;
+
+            // v1.2: delete-after-send. Only files that reached every
+            // enabled destination, and only once per file: the
+            // del_tried key keeps a declined/ignored attempt from
+            // being retried on every poll.
+            if (deleteAfter && !filePending && (gdOn || odOn)) {
+                String delKey = "del_tried_" + f.keyId + "_" + f.modified + "_" + f.size;
+                if (!p.getBoolean(delKey, false)) {
+                    p.edit().putBoolean(delKey, true).apply();
+                    if (!tryDeleteFile(c, f) && f.contentUri != null) consentUris.add(f.contentUri);
+                }
+            }
         }
+
+        if (!consentUris.isEmpty()) requestDeleteConsent(c, consentUris);
 
         p.edit()
                 .putString("last_check", now)
@@ -531,6 +567,48 @@ public class SyncService extends Service {
                 .apply();
         broadcastStatus(c);
         return pendingFiles;
+    }
+
+    /**
+     * v1.2: delete one uploaded source file from the device.
+     * Returns false only when Android demands user consent first
+     * (RecoverableSecurityException, for media owned by the system);
+     * the caller then batches those URIs into one consent request.
+     */
+    private static boolean tryDeleteFile(Context c, SrcFile f) {
+        try {
+            if (f.contentUri != null) {
+                c.getContentResolver().delete(f.contentUri, null, null);
+                return true;
+            }
+            if (f.srcTree != null && f.srcDocId != null) {
+                Uri doc = DocumentsContract.buildDocumentUriUsingTree(f.srcTree, f.srcDocId);
+                DocumentsContract.deleteDocument(c.getContentResolver(), doc);
+                return true;
+            }
+        } catch (RecoverableSecurityException rse) {
+            return false;
+        } catch (Exception ignored) {}
+        return true;
+    }
+
+    /** v1.2: one notification whose tap opens the system delete-consent dialog for the batch. */
+    private static void requestDeleteConsent(Context c, List<Uri> uris) {
+        if (Build.VERSION.SDK_INT < 30) return;
+        try {
+            PendingIntent pi = MediaStore.createDeleteRequest(c.getContentResolver(), uris);
+            createChannels(c);
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            Notification.Builder b = new Notification.Builder(c, CH_DONE);
+            Notification n = b.setContentTitle("送信済みスクショの削除確認")
+                    .setContentText("タップして、削除の確認画面を開いてください（" + uris.size() + "件）")
+                    .setSmallIcon(android.R.drawable.ic_delete)
+                    .setContentIntent(pi)
+                    .setAutoCancel(true)
+                    .build();
+            nm.notify(9001, n);
+        } catch (Exception ignored) {}
     }
 
     private static void broadcastStatus(Context c) {

@@ -19,9 +19,13 @@ import android.os.IBinder;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -244,24 +248,50 @@ public class SyncService extends Service {
                 .build();
     }
 
-    static void notifyDone(Context c, String fileName, String destLabel) {
-        createChannels(c);
-        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm == null) return;
-        Intent open = new Intent(c, MainActivity.class);
-        PendingIntent pi = PendingIntent.getActivity(c, 2, open,
-                PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0));
-        Notification.Builder b = Build.VERSION.SDK_INT >= 26
-                ? new Notification.Builder(c, CH_DONE)
-                : new Notification.Builder(c);
-        String when = new SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.JAPAN).format(new Date());
-        Notification n = b.setContentTitle(fileName)
-                .setContentText(when + " → " + destLabel)
-                .setSmallIcon(android.R.drawable.stat_sys_upload_done)
-                .setContentIntent(pi)
-                .setAutoCancel(true)
-                .build();
-        nm.notify((int) (System.currentTimeMillis() % 100000), n);
+    // ---- v1.3: transfer history (replaces the per-file done notifications) ----
+    private static final String HISTORY_FILE = "history.json";
+    private static final int HISTORY_MAX = 200;
+
+    static synchronized void addHistory(Context c, boolean ok, String fileName, String destLabel) {
+        try {
+            JSONArray arr = readHistory(c);
+            JSONObject e = new JSONObject();
+            e.put("t", System.currentTimeMillis());
+            e.put("ok", ok);
+            e.put("name", fileName);
+            e.put("dest", destLabel);
+            JSONArray next = new JSONArray();
+            next.put(e);
+            for (int i = 0; i < arr.length() && next.length() < HISTORY_MAX; i++) next.put(arr.get(i));
+            File f = new File(c.getFilesDir(), HISTORY_FILE);
+            FileOutputStream out = new FileOutputStream(f);
+            try { out.write(next.toString().getBytes("UTF-8")); } finally { out.close(); }
+        } catch (Exception ignored) {}
+    }
+
+    static synchronized JSONArray readHistory(Context c) {
+        try {
+            File f = new File(c.getFilesDir(), HISTORY_FILE);
+            if (!f.exists()) return new JSONArray();
+            FileInputStream in = new FileInputStream(f);
+            try {
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int r;
+                while ((r = in.read(buf)) > 0) bos.write(buf, 0, r);
+                return new JSONArray(new String(bos.toByteArray(), "UTF-8"));
+            } finally { in.close(); }
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    /** Record a failure at most once per file+destination until it succeeds. */
+    private static void recordFailureOnce(Context c, SharedPreferences p, String doneKey, String fileName, String destLabel) {
+        String mark = "hist_fail_" + doneKey;
+        if (p.getBoolean(mark, false)) return;
+        p.edit().putBoolean(mark, true).apply();
+        addHistory(c, false, fileName, destLabel);
     }
 
     public static boolean isNetworkOk(Context c, boolean wifiOnly) {
@@ -366,7 +396,7 @@ public class SyncService extends Service {
     }
 
     /** A source file, from either MediaStore (v0.3 fixed source) or the legacy SAF folder. */
-    private static class SrcFile {
+    static class SrcFile {
         String keyId;      // unique per source: "ms<id>" for MediaStore, SAF documentId otherwise
         String name;
         String mime;
@@ -397,27 +427,10 @@ public class SyncService extends Service {
         }
     }
 
-    /** One scan pass. Returns number of files still pending. Safe to call from any thread. */
-    public static int scan(Context ctx) {
-        Context c = ctx.getApplicationContext();
-        migrate(c);
-        SharedPreferences p = prefs(c);
-        String now = new SimpleDateFormat("yyyy/MM/dd HH:mm:ss", Locale.JAPAN).format(new Date());
-        boolean wifiOnly = p.getBoolean("wifi_only", true);
-        boolean deleteAfter = p.getBoolean("delete_after", false);
-        boolean netOk = isNetworkOk(c, wifiOnly);
-
-        // Destinations (explicit kinds, unchanged from v0.2)
-        // v0.7: Google Drive is a direct API connection (device code flow).
-        // The old SAF destination settings (gdrive_uri / gdrive_name from
-        // v0.2-v0.6) are simply ignored if still present.
-        boolean gdOn = p.getBoolean("gdrive_enabled", true) && gDriveConnected(c);
-        String gdFolder = p.getString("gd_folder", GDriveConfig.DEFAULT_FOLDER);
-        GdSession gdSession = new GdSession();
-        boolean odOn = p.getBoolean("onedrive_enabled", true) && oneDriveConnected(c);
-        String odFolder = p.getString("od_folder", "BOOX Screenshots");
-        OdSession odSession = new OdSession();
-
+    /** v1.3: enumerate the watched folder's image files (MediaStore
+     *  first, SAF folder as fallback), applying the first-scan baseline
+     *  so pre-existing images are skipped. */
+    private static List<SrcFile> listSourceFiles(Context c, SharedPreferences p) {
         // ---- Source selection (v0.3) ----
         // Primary: MediaStore "Screenshots" (fixed). Fallback: the SAF folder
         // configured under v0.2, used only when MediaStore is unavailable
@@ -519,8 +532,62 @@ public class SyncService extends Service {
             }
         }
 
+        return files;
+    }
+
+    /** Files that reached every active destination (manual-delete candidates). */
+    static List<SrcFile> sentFiles(Context c) {
+        SharedPreferences p = prefs(c);
+        boolean gdOn = p.getBoolean("gdrive_enabled", true) && gDriveConnected(c);
+        boolean odOn = p.getBoolean("onedrive_enabled", true) && oneDriveConnected(c);
+        List<SrcFile> out = new ArrayList<SrcFile>();
+        if (!gdOn && !odOn) return out;
+        for (SrcFile f : listSourceFiles(c, p)) {
+            if (gdOn && !p.getBoolean("done_" + KIND_GDRIVE + "_" + f.keyId + "_" + f.modified + "_" + f.size, false)) continue;
+            if (odOn && !p.getBoolean("done_" + KIND_ONEDRIVE + "_" + f.keyId + "_" + f.modified + "_" + f.size, false)) continue;
+            out.add(f);
+        }
+        return out;
+    }
+
+    /** Every file in the watched folder (full-erase candidates). */
+    static List<SrcFile> allFiles(Context c) {
+        return listSourceFiles(c, prefs(c));
+    }
+
+    /** v1.3: delete the given files now (manual, from the app's button).
+     *  Returns the URIs that still need the system consent dialog. */
+    static List<Uri> deleteFiles(Context c, List<SrcFile> files) {
+        List<Uri> consent = new ArrayList<Uri>();
+        for (SrcFile f : files) {
+            if (!tryDeleteFile(c, f) && f.contentUri != null) consent.add(f.contentUri);
+        }
+        return consent;
+    }
+
+    /** One scan pass. Returns number of files still pending. Safe to call from any thread. */
+    public static int scan(Context ctx) {
+        Context c = ctx.getApplicationContext();
+        migrate(c);
+        SharedPreferences p = prefs(c);
+        String now = new SimpleDateFormat("yyyy/MM/dd HH:mm:ss", Locale.JAPAN).format(new Date());
+        boolean wifiOnly = p.getBoolean("wifi_only", true);
+        boolean netOk = isNetworkOk(c, wifiOnly);
+
+        // Destinations (explicit kinds, unchanged from v0.2)
+        // v0.7: Google Drive is a direct API connection (device code flow).
+        // The old SAF destination settings (gdrive_uri / gdrive_name from
+        // v0.2-v0.6) are simply ignored if still present.
+        boolean gdOn = p.getBoolean("gdrive_enabled", true) && gDriveConnected(c);
+        String gdFolder = p.getString("gd_folder", GDriveConfig.DEFAULT_FOLDER);
+        GdSession gdSession = new GdSession();
+        boolean odOn = p.getBoolean("onedrive_enabled", true) && oneDriveConnected(c);
+        String odFolder = p.getString("od_folder", "BOOX Screenshots");
+        OdSession odSession = new OdSession();
+
+        List<SrcFile> files = listSourceFiles(c, p);
+
         int pendingFiles = 0;
-        List<Uri> consentUris = new ArrayList<Uri>();
         String lastUploaded = p.getString("last_uploaded", "");
         for (SrcFile f : files) {
             // --- Google Drive (direct, Drive API) ---
@@ -553,12 +620,15 @@ public class SyncService extends Service {
                                         gdSession.accessToken, freshId, f.name, data, f.mime);
                             }
                             if (code == 200 || code == 201) {
-                                p.edit().putBoolean(key, true).apply();
+                                p.edit().putBoolean(key, true).remove("hist_fail_" + key).apply();
                                 lastUploaded = f.name + " → Google Drive";
-                                notifyDone(c, f.name, "Google Drive");
+                                addHistory(c, true, f.name, "Google Drive");
                             }
                         }
                     } catch (Exception ignored) {}
+                    if (!p.getBoolean(key, false) && gdSession.accessToken != null) {
+                        recordFailureOnce(c, p, key, f.name, "Google Drive");
+                    }
                 }
             }
 
@@ -589,12 +659,15 @@ public class SyncService extends Service {
                                 done = code == 200 || code == 201;
                             }
                             if (done) {
-                                p.edit().putBoolean(key, true).apply();
+                                p.edit().putBoolean(key, true).remove("hist_fail_" + key).apply();
                                 lastUploaded = f.name + " → OneDrive";
-                                notifyDone(c, f.name, "OneDrive");
+                                addHistory(c, true, f.name, "OneDrive");
                             }
                         }
                     } catch (Exception ignored) {}
+                    if (!p.getBoolean(key, false) && odSession.accessToken != null) {
+                        recordFailureOnce(c, p, key, f.name, "OneDrive");
+                    }
                 }
             }
 
@@ -603,20 +676,7 @@ public class SyncService extends Service {
             if (odOn && !p.getBoolean("done_" + KIND_ONEDRIVE + "_" + f.keyId + "_" + f.modified + "_" + f.size, false)) filePending = true;
             if (filePending) pendingFiles++;
 
-            // v1.2: delete-after-send. Only files that reached every
-            // enabled destination, and only once per file: the
-            // del_tried key keeps a declined/ignored attempt from
-            // being retried on every poll.
-            if (deleteAfter && !filePending && (gdOn || odOn)) {
-                String delKey = "del_tried_" + f.keyId + "_" + f.modified + "_" + f.size;
-                if (!p.getBoolean(delKey, false)) {
-                    p.edit().putBoolean(delKey, true).apply();
-                    if (!tryDeleteFile(c, f) && f.contentUri != null) consentUris.add(f.contentUri);
-                }
-            }
         }
-
-        if (!consentUris.isEmpty()) requestDeleteConsent(c, consentUris);
 
         p.edit()
                 .putString("last_check", now)
@@ -649,25 +709,6 @@ public class SyncService extends Service {
             return false;
         } catch (Exception ignored) {}
         return true;
-    }
-
-    /** v1.2: one notification whose tap opens the system delete-consent dialog for the batch. */
-    private static void requestDeleteConsent(Context c, List<Uri> uris) {
-        if (Build.VERSION.SDK_INT < 30) return;
-        try {
-            PendingIntent pi = MediaStore.createDeleteRequest(c.getContentResolver(), uris);
-            createChannels(c);
-            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null) return;
-            Notification.Builder b = new Notification.Builder(c, CH_DONE);
-            Notification n = b.setContentTitle("送信済みスクショの削除確認")
-                    .setContentText("タップして、削除の確認画面を開いてください（" + uris.size() + "件）")
-                    .setSmallIcon(android.R.drawable.ic_delete)
-                    .setContentIntent(pi)
-                    .setAutoCancel(true)
-                    .build();
-            nm.notify(9001, n);
-        } catch (Exception ignored) {}
     }
 
     private static void broadcastStatus(Context c) {

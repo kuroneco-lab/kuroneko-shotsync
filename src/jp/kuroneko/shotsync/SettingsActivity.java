@@ -633,7 +633,14 @@ public class SettingsActivity extends Activity {
         odCard.addView(odAdvancedBox);
         body.addView(odCard);
 
-        body.addView(Ui.footer(this, "ShotSync v1.1"));
+        body.addView(Ui.sectionBar(this, "4. 転送履歴"));
+        body.addView(Ui.bigButton(this, "転送履歴を見る", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                startActivity(new Intent(SettingsActivity.this, HistoryActivity.class));
+            }
+        }));
+
+        body.addView(Ui.footer(this, "ShotSync v1.3"));
 
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(Color.WHITE);

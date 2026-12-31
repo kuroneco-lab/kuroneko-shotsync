@@ -2,8 +2,11 @@ package jp.kuroneko.shotsync;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
@@ -14,6 +17,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
@@ -25,6 +29,8 @@ import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import java.util.List;
 
 public class MainActivity extends Activity {
     private static final int REQ_PERM_IMAGES = 8;
@@ -45,7 +51,9 @@ public class MainActivity extends Activity {
     private TextView odFolder;
     private Button monitorBtn;
     private CheckBox residentBox;
-    private CheckBox deleteBox;
+    private Button delSentBtn;
+    private Button delAllBtn;
+    private volatile boolean countingDeletes = false;
     private RadioButton wifiOnlyBtn;
     private RadioButton alwaysBtn;
     private boolean building = false;
@@ -156,6 +164,16 @@ public class MainActivity extends Activity {
         });
         topRow.addView(monitorBtn);
         body.addView(topRow);
+
+        // ---- Manual delete buttons (v1.3) ----
+        delSentBtn = Ui.bigButton(this, "送信済みスクショを削除", new View.OnClickListener() {
+            @Override public void onClick(View v) { doDelete(false); }
+        });
+        body.addView(delSentBtn);
+        delAllBtn = Ui.bigButton(this, "フォルダ内の全ファイルを削除", new View.OnClickListener() {
+            @Override public void onClick(View v) { confirmDeleteAll(); }
+        });
+        body.addView(delAllBtn);
 
         // ---- Permission card (only visible while image access is missing) ----
         permCard = Ui.card(this);
@@ -286,13 +304,7 @@ public class MainActivity extends Activity {
             }
         });
         condCard.addView(residentBox);
-        deleteBox = Ui.bigCheck(this, "送信できたら端末から削除する", prefs().getBoolean("delete_after", false), new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                prefs().edit().putBoolean("delete_after", deleteBox.isChecked()).apply();
-            }
-        });
-        condCard.addView(deleteBox);
-        condCard.addView(Ui.line(this, "削除するのは、ONにしている送信先すべてに送れた分だけです。"));
+        condCard.addView(Ui.line(this, "送信済みの削除は自動では行いません。画面上の「送信済みスクショを削除」ボタンから、手動で削除できます。"));
         body.addView(condCard);
 
         // ---- Actions ----
@@ -302,7 +314,7 @@ public class MainActivity extends Activity {
             }
         }));
 
-        body.addView(Ui.footer(this, "ShotSync v1.22"));
+        body.addView(Ui.footer(this, "ShotSync v1.3"));
 
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(Color.WHITE);
@@ -382,6 +394,110 @@ public class MainActivity extends Activity {
         }
         String odFolderName = p.getString("od_folder", "BOOX Screenshots");
         odFolder.setText("フォルダ：" + odFolderName);
+        updateDeleteCounts();
+    }
+
+    private static final int REQ_DELETE_CONSENT = 9;
+
+    private void updateDeleteCounts() {
+        if (delSentBtn == null || countingDeletes) return;
+        countingDeletes = true;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                int sent = 0, all = 0;
+                try {
+                    sent = SyncService.sentFiles(MainActivity.this).size();
+                    all = SyncService.allFiles(MainActivity.this).size();
+                } catch (Exception ignored) {}
+                final int fs = sent, fa = all;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        countingDeletes = false;
+                        if (delSentBtn != null) delSentBtn.setText("送信済みスクショを削除（" + fs + "件）");
+                        if (delAllBtn != null) delAllBtn.setText("フォルダ内の全ファイルを削除（" + fa + "件）");
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void confirmDeleteAll() {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final int n = SyncService.allFiles(MainActivity.this).size();
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (n == 0) {
+                            Toast.makeText(MainActivity.this, "フォルダにファイルはありません", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("全ファイルを削除しますか？")
+                                .setMessage(MediaStoreSource.folderName(MainActivity.this) + " フォルダの全ファイル（" + n + "件）を削除します。未送信のファイルも含まれます。")
+                                .setNegativeButton("キャンセル", null)
+                                .setPositiveButton("削除する", new DialogInterface.OnClickListener() {
+                                    @Override public void onClick(DialogInterface d, int w) { doDelete(true); }
+                                })
+                                .show();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void doDelete(final boolean all) {
+        Toast.makeText(this, "削除しています…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                List<SyncService.SrcFile> files = all
+                        ? SyncService.allFiles(MainActivity.this)
+                        : SyncService.sentFiles(MainActivity.this);
+                if (files.isEmpty()) {
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            Toast.makeText(MainActivity.this, all ? "フォルダにファイルはありません" : "送信済みのファイルはありません", Toast.LENGTH_LONG).show();
+                            refresh();
+                        }
+                    });
+                    return;
+                }
+                final List<Uri> consent = SyncService.deleteFiles(MainActivity.this, files);
+                final int doneCount = files.size() - consent.size();
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (consent.isEmpty()) {
+                            Toast.makeText(MainActivity.this, "削除しました（" + doneCount + "件）", Toast.LENGTH_LONG).show();
+                            refresh();
+                        } else {
+                            launchDeleteConsent(consent);
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void launchDeleteConsent(List<Uri> uris) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                PendingIntent pi = MediaStore.createDeleteRequest(getContentResolver(), uris);
+                startIntentSenderForResult(pi.getIntentSender(), REQ_DELETE_CONSENT, null, 0, 0, 0);
+                return;
+            } catch (Exception ignored) {}
+        }
+        Toast.makeText(this, "削除の確認画面を開けませんでした", Toast.LENGTH_LONG).show();
+        refresh();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_DELETE_CONSENT) {
+            if (resultCode == RESULT_OK) {
+                Toast.makeText(this, "削除しました", Toast.LENGTH_LONG).show();
+            }
+            refresh();
+        }
     }
 
     private void startSyncService() {

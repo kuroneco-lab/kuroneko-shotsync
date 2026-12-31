@@ -41,6 +41,6 @@ $BT/zipalign -f 4 build/app-unsigned.apk build/app-aligned.apk
 if [ ! -f debug.keystore ]; then
   keytool -genkeypair -keystore debug.keystore -alias debug -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Debug,O=ShotSync,C=JP"
 fi
-$BT/apksigner sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android --out ShotSync-v1.22.apk build/app-aligned.apk
-$BT/apksigner verify --print-certs ShotSync-v1.22.apk | head -3
-ls -lh ShotSync-v1.22.apk
+$BT/apksigner sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android --out ShotSync-v1.3.apk build/app-aligned.apk
+$BT/apksigner verify --print-certs ShotSync-v1.3.apk | head -3
+ls -lh ShotSync-v1.3.apk
